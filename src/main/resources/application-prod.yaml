@@ -1,0 +1,22 @@
+spring:
+  data:
+    mongodb:
+      database: orbisv2production
+      uri: mongodb://localhost:27017/?retryWrites=true
+  task:
+    scheduling:
+      pool:
+        size: 5
+google:
+  storage:
+    projectId: ${GOOGLE_PROJECT_ID:orbisv2-production}
+    bucketName: ${GOOGLE_BUCKET_NAME:orbisv2-production.appspot.com}
+    # Provide the real key via GOOGLE_CREDENTIALS_PATH (mounted secret / file path).
+    credential-path: ${GOOGLE_CREDENTIALS_PATH:secrets/company-credentials.json}
+
+app:
+  job-enabled: true
+  job-delay-min: 10
+  max-row-per-file: 3000
+  max-row-per-request: 1000
+  create-site-map-delay-days: 5

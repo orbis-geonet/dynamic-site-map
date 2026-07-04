@@ -1,0 +1,27 @@
+server:
+  port: 8081
+
+spring:
+  data:
+    mongodb:
+      database: orbis
+  jackson:
+    default-property-inclusion: non_null
+  mvc:
+    pathmatch:
+      matching-strategy: ant_path_matcher
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 20MB
+google:
+  storage:
+    projectId: ${GOOGLE_PROJECT_ID:orbisv2-production}
+    bucketName: ${GOOGLE_BUCKET_NAME:orbisv2-production.appspot.com}
+    # Path to the GCP service-account key. Kept OUT of the repo (see secrets/README.md).
+    # Override with the GOOGLE_CREDENTIALS_PATH env var in each environment.
+    credential-path: ${GOOGLE_CREDENTIALS_PATH:secrets/company-credentials.json}
+
+integration:
+  google:
+    apiKey: ${apiKey:prodonly}
