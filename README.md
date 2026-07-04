@@ -1,138 +1,43 @@
-# Orbis Dynamic Site Map
+# dynamic-site-map
 
-A scheduled microservice that dynamically generates and publishes XML sitemaps for the Orbis platform.
+**The SEO sitemap generator of an Orbis deployment.**
 
----
+A Java Spring Boot background service that keeps the whole Orbis map indexable by search engines: it walks the tribes, places, posts, and users in MongoDB and publishes paginated XML sitemaps to a Google Cloud Storage bucket, regenerating them on a schedule as content changes.
 
-## Table of Contents
+## Why it exists
 
-- [Architecture](#architecture)
-- [Configuration](#configuration)
-- [Running Locally](#running-locally)
-- [Building](#building)
-- [Deploying to the Server](#deploying-to-the-server)
-- [Monitoring & Logs](#monitoring--logs)
-- [Troubleshooting](#troubleshooting)
+Orbis content is dynamic — tribes, places, posts, and users are created constantly — and far too numerous for a static sitemap file. Search engines only index what they can discover, so this service regenerates the sitemaps in the background, in parallel, chunked into files that stay within sitemap size limits.
 
----
+## How it works
 
-## Architecture
-
-```
-┌──────────────────────────────────────────┐
-│           Spring Boot App (8081)         │
-│                                          │
-│  ┌────────────────┐  ┌─────────────────┐ │
-│  │  Scheduler     │  │  SiteMapService │ │
-│  │  (daily job)   │→ │  (orchestrator) │ │
-│  └────────────────┘  └────────┬────────┘ │
-│                               │          │
-│              ┌────────────────┴──────┐   │
-│              │                       │   │
-│   ┌──────────▼──────────┐  ┌────────▼──┐ │
-│   │  SiteMapDataService │  │FireStorage│ │
-│   │  (MongoDB queries)  │  │Service    │ │
-│   └──────────┬──────────┘  └────────┬─┘│
-└──────────────┼─────────────────────┼───┘
-               │                     │
-        ┌──────▼──────┐    ┌─────────▼──────────┐
-        │   MongoDB   │    │ Google Cloud Storage│
-        │             │    │ (Firebase bucket)   │
-        └─────────────┘    └────────────────────┘
-```
-
----
+- Each entity type maps to a public URL template (`https://orbis.social/place/{key}`, `/group/{key}`, `/post/{key}`, `/user/{key}` — `LinksTemplate`).
+- A scheduled job runs every `job-delay-min` minutes, but a type is only regenerated once per `create-site-map-delay-days` (in-memory throttle). The job currently regenerates `PLACES` only; other types run via the manual endpoint.
+- Per run: old sitemap files of that type are deleted from the bucket, entity keys are paged out of MongoDB (`max-row-per-request` per query), and URLs are written into numbered files of at most `max-row-per-file` rows (`places-0-sitemap.xml`, `places-1-sitemap.xml`, …) using [sitemapgen4j](https://github.com/dfabulich/sitemapgen4j). Files are generated in parallel (one thread per CPU core, 5 retries each) and uploaded to the bucket's `sitemap/` folder.
+- `POST /api/v1/site-map?type=GROUPS|PLACES|POSTS|USERS` triggers a type manually.
 
 ## Configuration
 
-### `application.yaml` (base)
+`application.yaml` base + `prod` profile; MongoDB and GCS are configured per environment.
 
-| Property | Description |
-|---|---|
-| `server.port` | HTTP port (default: `8081`) |
-| `spring.data.mongodb.database` | MongoDB database name |
-| `google.storage.projectId` | GCP project ID |
-| `google.storage.bucketName` | Firebase/GCS bucket name |
-| `google.storage.credential-path` | Path to GCP service account JSON key file |
+| Property | Default | Description |
+|---|---|---|
+| `app.job-enabled` | `true` | Master switch for the scheduled job. |
+| `app.job-delay-min` | `10` | Minutes between job runs. |
+| `app.create-site-map-delay-days` | `5` | Minimum days between regenerations of a type. |
+| `app.max-row-per-file` | `3000` | URLs per sitemap file. |
+| `app.max-row-per-request` | `1000` | Entities per MongoDB page. |
+| `google.storage.projectId` / `bucketName` | — | Target GCP project and bucket (`GOOGLE_PROJECT_ID`, `GOOGLE_BUCKET_NAME`). |
+| `google.storage.credential-path` | `secrets/company-credentials.json` | Service-account key path (`GOOGLE_CREDENTIALS_PATH`); see `secrets/README.md` — never committed. |
 
-### `application-prod.yaml` (production overrides)
+Clone operators: change `LinksTemplate.FIRST_LINK_PART` to your own domain.
 
-| Property | Description |
-|---|---|
-| `spring.data.mongodb.uri` | Full MongoDB connection string (includes host, port, credentials) |
-| `app.job-enabled` | Enable/disable the scheduled job (`true`/`false`) |
-| `app.job-delay-min` | Delay in minutes before the first job run after startup |
-| `app.max-row-per-file` | Max URLs per sitemap file (default: `3000`) |
-| `app.max-row-per-request` | Batch size for MongoDB pagination (default: `1000`) |
-| `app.create-site-map-delay-days` | Cooldown in days before regenerating a type (default: `5`) |
-
-> **Note:** The production MongoDB URI and GCP credentials contain secrets — never commit them to source control. They are mounted into the Docker container at runtime (see deployment below).
-
----
-
-## Running Locally
-
-### Prerequisites
-
-- Java 17+
-- Maven
-- A running MongoDB instance (or access to the production URI — use with caution)
-- A GCP service account JSON key with read/write access to the target bucket, placed at the path specified in `credential-path`
-
-### How to run locally
-
-Run the app with the `local` profile:
+## Run
 
 ```bash
-mvn spring-boot:run -Dspring-boot.run.profiles=local
+cp .env.example .env          # fill in real values; see secrets/README.md for the GCP key
+mvn spring-boot:run           # serves on port 8081
 ```
 
-The job will trigger after `job-delay-min` minutes and begin generating sitemaps.
+## License
 
----
-
-## Building
-
-```bash
-mvn clean package -DskipTests
-```
-
-This produces `target/dynamic-site-map-0.0.1-SNAPSHOT.jar`.
-
----
-
-## Deploying to the Server
-
-### 1. Build the JAR
-
-```bash
-mvn clean package -DskipTests
-```
-
-### 2. Copy the JAR to the server
-
-```bash
-scp target/dynamic-site-map-0.0.1-SNAPSHOT.jar your-server:/home/orbis/artifactory/
-```
-
-### 3. Restart the Docker container
-
-```bash
-cd /home/orbis/docker
-sudo docker-compose --file dynamic-site-map.yml up -d --force-recreate
-```
-
-The `--force-recreate` flag ensures the new JAR is picked up even if the image hasn't changed.
-
-### Docker Compose
-
-The `dynamic-site-map.yml` file on the server defines the container. It should mount:
-- The JAR from `/home/orbis/artifactory/`
-- The GCP credentials file into `/google/company-credentials.json` inside the container
-- The production config (`application-prod.yaml`) or the relevant environment variables
-
-If you need to inspect or modify the compose file:
-
-```bash
-cat /home/orbis/docker/dynamic-site-map.yml
-```
+AGPL-3.0 — see [LICENSE](LICENSE).
